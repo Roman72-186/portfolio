@@ -167,8 +167,8 @@ def test_subscribers_filter_export_and_timeline(db, admin_client, monkeypatch, u
     view = client.get(page, params={"tab": "subscribers", "step": "all"})
     assert view.status_code == 200
     assert all(value in view.text for value in ("drawing_student", "Остановился", "Открыл «Хочу к вам»", "В процессе"))
-    filters = {"tab": "subscribers", "source": "youtube", "campaign": "december", "step": "checklist",
-               "username": "@drawing_"}
+    filters = {"tab": "subscribers", "since": "", "until": "", "uid": "", "source": "youtube",
+               "campaign": "december", "step": "checklist", "username": "@drawing_"}
     found = client.get(page, params=filters)
     assert "drawing_student" in found.text and "5678" not in found.text
     exported = client.get(page, params={**filters, "export": "subscribers"})

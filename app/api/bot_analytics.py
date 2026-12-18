@@ -51,6 +51,7 @@ Admin = Annotated[dict, Depends(require_link_editor)]
 ReportUserId = Annotated[
     int | None, Query(gt=0, lt=2**63), BeforeValidator(lambda value: None if value == "" else value),
 ]
+ReportDate = Annotated[date | None, Query(), BeforeValidator(lambda value: None if value == "" else value)]
 
 
 @router.get(STATISTICS_HOME)
@@ -243,8 +244,8 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
 
 
 @router.get(PAGE)
-def report(request: Request, db: DB, user: ReportUser, since: date | None = None,
-           until: date | None = None, code: str = "", source: str = "", campaign: str = "",
+def report(request: Request, db: DB, user: ReportUser, since: ReportDate = None,
+           until: ReportDate = None, code: str = "", source: str = "", campaign: str = "",
            uid: ReportUserId = None,
            export: Literal["summary", "events", "subscribers"] | None = None,
            tab: Literal["report", "subscribers"] = "report",
