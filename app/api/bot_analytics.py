@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.dependencies import get_current_user, require_csrf
+from app.services import bot_subscribers
 from app.services.section_access import can
 from app.tmpl import templates
 
@@ -88,11 +89,29 @@ class Event(BaseModel):
     at: AwareDatetime
 
 
+class SubscriberProfile(BaseModel):
+    username: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_]+$")
+    first_name: str | None = Field(default=None, max_length=128, pattern=r"^[^\x00]*$")
+    last_name: str | None = Field(default=None, max_length=128, pattern=r"^[^\x00]*$")
+
+
+class ProfileEvent(BaseModel):
+    uid: int = Field(gt=0, lt=2**63)
+    kind: Literal["profile"]
+    event_key: str = Field(pattern=r"^[a-f0-9]{32}$")
+    at: AwareDatetime
+    profile: SubscriberProfile
+
+
 @router.post("/internal/telegram-analytics")
-def ingest(event: Event, db: DB, authorization: Annotated[str, Header()] = ""):
+def ingest(event: Annotated[Event | ProfileEvent, Field(discriminator="kind")], db: DB,
+           authorization: Annotated[str, Header()] = ""):
     key = os.getenv("FUNNEL_ANALYTICS_KEY", "")
     if not key or not secrets.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
         raise HTTPException(401)
+    if isinstance(event, ProfileEvent):
+        bot_subscribers.save_profile(db, event.uid, event.profile.model_dump(), event.at.astimezone(timezone.utc))
+        return {"ok": True}
     link = find_link(db, event.value) if event.kind == "start" else None
     ref = hmac.digest(key.encode(), f"funnel-payment:{event.uid}".encode(), "sha256").hex()
     record(db, event.kind, link["code"] if link else None, event.uid, event.value,
@@ -155,11 +174,89 @@ def csv_response(headers, rows, filename):
                              "Cache-Control": "no-store"})
 
 
+def moscow_time(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return value.replace(tzinfo=value.tzinfo or timezone.utc).astimezone(MSK).strftime("%d.%m.%Y %H:%M:%S")
+
+
+def subscribers_view(request, db, user, *, since, until, code, source, campaign, uid, step,
+                     username, inactive_hours, page_number, subscriber, export):
+    if since == date.min or until == date.max or (since and until and since > until):
+        raise HTTPException(400)
+    if step == "all":
+        step = None
+    if step is not None and step not in bot_subscribers.STEPS:
+        raise HTTPException(422)
+    start = datetime.combine(since, time.min, MSK).astimezone(timezone.utc) if since else None
+    end = datetime.combine(until + timedelta(days=1), time.min, MSK).astimezone(timezone.utc) if until else None
+    username = username.strip().removeprefix("@")
+    filters = bot_subscribers.subscriber_filter(
+        start=start, end=end, code=code, source=source.strip(), campaign=campaign.strip(),
+        step=step, username=username, uid=uid,
+    )
+    labels = bot_subscribers.STEPS
+    statuses = bot_subscribers.STATUSES
+    if export == "subscribers":
+        rows = bot_subscribers.subscriber_report(db, filters, inactive_hours=inactive_hours, page=1)
+        return csv_response(
+            ("Telegram ID", "Имя", "Фамилия", "Username", "Первый запуск (МСК)",
+             "Последняя активность (МСК)", "Ссылка", *UTM, "Текущий шаг",
+             "Дата шага (МСК)", "Статус"),
+            ((row["uid"], row["first_name"], row["last_name"], row["username"],
+              moscow_time(row["first_at"]), moscow_time(row["last_activity"]), row["link_title"],
+              *(row[name] for name in UTM), labels.get(row["step"], row["step"]),
+              moscow_time(row["step_at"]), statuses[row["status"]]) for row in rows),
+            "telegram-subscribers",
+        )
+
+    rows, counts, total, page_number, page_count = bot_subscribers.subscriber_report(
+        db, filters, inactive_hours=inactive_hours, page=page_number, page_size=25,
+    )
+    distribution = {}
+    for row in counts:
+        step_label = labels.get(row["step"], row["step"])
+        group = distribution.setdefault(step_label, dict.fromkeys(statuses, 0))
+        group[row["status"]] += row["count"]
+    card, visits = None, []
+    if subscriber is not None:
+        card_filter = bot_subscribers.subscriber_filter(
+            start=None, end=None, code="", source="", campaign="", step=None, username="", uid=subscriber,
+        )
+        found = bot_subscribers.subscriber_report(db, card_filter, inactive_hours=inactive_hours, page=1)
+        card = found.first()
+        if card is None:
+            raise HTTPException(404)
+        visits = bot_subscribers.subscriber_history(db, subscriber)
+    filter_values = dict(since=since, until=until, code=code, source=source, campaign=campaign,
+                         uid=uid, step=step, username=username, inactive_hours=inactive_hours)
+    query = urlencode({k: v for k, v in filter_values.items() if v is not None and (v != "" or k == "step")})
+    links = db.execute(text("SELECT * FROM bot_links ORDER BY archived, title")).mappings().all()
+    return templates.TemplateResponse(request, "bot_analytics.html", {
+        "page": PAGE, "user": user, "subscriber_view": True, "links": links,
+        "filters": filter_values, "query": "tab=subscribers&" + query, "subscribers": rows,
+        "distribution": distribution, "total": total, "page_number": page_number, "page_count": page_count,
+        "step_labels": labels, "statuses": statuses, "card": card, "visits": visits, "format_time": moscow_time,
+    }, headers={"Cache-Control": "no-store"})
+
+
 @router.get(PAGE)
 def report(request: Request, db: DB, user: ReportUser, since: date | None = None,
            until: date | None = None, code: str = "", source: str = "", campaign: str = "",
            uid: ReportUserId = None,
-           export: Literal["summary", "events"] | None = None):
+           export: Literal["summary", "events", "subscribers"] | None = None,
+           tab: Literal["report", "subscribers"] = "report",
+           subscriber: ReportUserId = None, page_number: Annotated[int, Query(ge=1)] = 1,
+           step: Annotated[str | None, Query(max_length=150)] = None,
+           username: Annotated[str, Query(max_length=65)] = "",
+           inactive_hours: Annotated[int, Query(ge=1, le=720)] = 24):
+    if tab == "subscribers" or export == "subscribers":
+        return subscribers_view(request, db, user, since=since, until=until, code=code, source=source,
+                                campaign=campaign, uid=uid, step=step, username=username,
+                                inactive_hours=inactive_hours, page_number=page_number,
+                                subscriber=subscriber, export=export)
     today = datetime.now(MSK).date()
     since, until = since or today - timedelta(days=29), until or today
     if since == date.min or until < since or until == date.max:

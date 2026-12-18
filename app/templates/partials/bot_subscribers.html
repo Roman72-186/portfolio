@@ -1,0 +1,108 @@
+{% macro person_name(person) -%}
+  {{ [person.first_name, person.last_name] | select | join(' ') or 'Имя не получено' }}
+{%- endmacro %}
+
+{% if card %}
+<section aria-labelledby="subscriber-card">
+  <h2 id="subscriber-card">{{ person_name(card) }}</h2>
+  <dl class="bot-subscriber-details">
+    <dt>Telegram ID</dt><dd>{{ card.uid }}</dd>
+    <dt>Ник</dt><dd>{{ '@' ~ card.username if card.username else '—' }}</dd>
+    <dt>Первый зафиксированный запуск</dt><dd>{{ format_time(card.first_at) or '—' }}</dd>
+    <dt>Последнее действие</dt><dd>{{ format_time(card.last_activity) or '—' }}</dd>
+    <dt>Источник</dt><dd>{{ card.link_title or 'Источник неизвестен' }}</dd>
+    {% for label in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term') %}
+      {% if card[label] %}<dt>{{ label }}</dt><dd>{{ card[label] }}</dd>{% endif %}
+    {% endfor %}
+    <dt>Текущий шаг</dt><dd>{{ step_labels.get(card.step, card.step) }}</dd>
+    <dt>Статус</dt><dd>{{ statuses[card.status] }}</dd>
+  </dl>
+  <h3 id="subscriber-history">История шагов (МСК)</h3>
+  <div class="bot-stats-table" role="region" aria-labelledby="subscriber-history" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Шаг</th><th scope="col">Переход</th><th scope="col">Последнее действие на шаге</th></tr></thead>
+      <tbody>
+      {% for visit in visits %}
+        <tr><td>{{ step_labels.get(visit.step, visit.step) }}</td><td>{{ format_time(visit.entered_at) }}</td><td>{{ format_time(visit.last_action_at) or '—' }}</td></tr>
+      {% else %}
+        <tr><td colspan="3">Записей о прохождении пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <a class="back-link" href="{{ page }}?{{ query }}&amp;page_number={{ page_number }}#subscriber-list">← К списку подписчиков</a>
+</section>
+{% else %}
+<section aria-labelledby="subscriber-list">
+  <h2 id="subscriber-list">Подписчики</h2>
+  <form method="get" action="{{ page }}" class="ss-filters">
+    <input type="hidden" name="tab" value="subscribers">
+    <label>Первый запуск с <input type="date" name="since" value="{{ filters.since or '' }}"></label>
+    <label>Первый запуск по <input type="date" name="until" value="{{ filters.until or '' }}"></label>
+    <label>Ссылка <select name="code">
+      <option value="">Все</option>
+      <option value="unknown"{% if filters.code == 'unknown' %} selected{% endif %}>Источник неизвестен</option>
+      {% for link in links %}
+        <option value="{{ link.code }}"{% if filters.code == link.code %} selected{% endif %}>{{ link.title }}</option>
+      {% endfor %}
+    </select></label>
+    <label>UTM-источник <input name="source" value="{{ filters.source }}"></label>
+    <label>UTM-кампания <input name="campaign" value="{{ filters.campaign }}"></label>
+    <label>Шаг <select name="step">
+      <option value="all">Все</option>
+      {% for value, label in step_labels.items() %}
+        <option value="{{ value }}"{% if filters.step == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select></label>
+    <label>Ник в Telegram <input name="username" maxlength="65" value="{{ filters.username }}"></label>
+    <label>Telegram ID <input name="uid" inputmode="numeric" value="{{ filters.uid or '' }}"></label>
+    <label>Порог остановки, ч <input type="number" name="inactive_hours" min="1" max="720" value="{{ filters.inactive_hours }}"></label>
+    <button class="btn-blue" type="submit">Показать</button>
+    <a href="{{ page }}?tab=subscribers">Сбросить</a>
+  </form>
+
+  <p>Подписчиков по фильтрам: {{ total }}</p>
+  <a class="btn-outline" href="{{ page }}?{{ query }}&amp;export=subscribers">Скачать подписчиков CSV</a>
+  <div class="bot-stats-table" role="region" aria-labelledby="subscriber-list" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Имя</th><th scope="col">Ник</th><th scope="col">Telegram ID</th><th scope="col">Первый запуск</th><th scope="col">Последнее действие</th><th scope="col">Источник</th><th scope="col">Текущий шаг</th><th scope="col">Статус</th></tr></thead>
+      <tbody>
+      {% for person in subscribers %}
+        <tr>
+          <td><a href="{{ page }}?{{ query }}&amp;page_number={{ page_number }}&amp;subscriber={{ person.uid }}" aria-label="Открыть карточку {{ person.uid }}">{{ person_name(person) }}</a></td>
+          <td>{{ '@' ~ person.username if person.username else '—' }}</td><td>{{ person.uid }}</td>
+          <td>{{ format_time(person.first_at) or '—' }}</td><td>{{ format_time(person.last_activity) or '—' }}</td>
+          <td>{{ person.utm_source or 'Источник неизвестен' }}{% if person.utm_campaign %}<br>{{ person.utm_campaign }}{% endif %}</td>
+          <td>{{ step_labels.get(person.step, person.step) }}</td><td>{{ statuses[person.status] }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="8">По этим фильтрам ничего не найдено.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if page_count > 1 %}
+    <nav aria-label="Страницы подписчиков">
+      {% if page_number > 1 %}<a href="{{ page }}?{{ query }}&amp;page_number={{ page_number - 1 }}#subscriber-list">← Назад</a>{% endif %}
+      <span>Страница {{ page_number }} из {{ page_count }}</span>
+      {% if page_number < page_count %}<a href="{{ page }}?{{ query }}&amp;page_number={{ page_number + 1 }}#subscriber-list">Дальше →</a>{% endif %}
+    </nav>
+  {% endif %}
+</section>
+<section aria-labelledby="subscriber-stops">
+  <h2 id="subscriber-stops">Где останавливаются подписчики</h2>
+  <p>Остановились – {{ filters.inactive_hours }} ч или больше без действия и перехода дальше. Время в таблице указано по Москве.</p>
+  <div class="bot-stats-table" role="region" aria-labelledby="subscriber-stops" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Текущий шаг</th><th scope="col">Всего</th><th scope="col">Остановились</th><th scope="col">В процессе</th><th scope="col">Открыли «Хочу к вам»</th></tr></thead>
+      <tbody>
+      {% for name, count in distribution.items() %}
+        <tr><td>{{ name }}</td><td>{{ count.values() | sum }}</td><td>{{ count.stopped }}</td><td>{{ count.active }}</td><td>{{ count.completed }}</td></tr>
+      {% else %}
+        <tr><td colspan="5">Нет данных для отчёта.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
