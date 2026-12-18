@@ -3,8 +3,9 @@
 {% block extra_styles %}
 <link rel="stylesheet" href="/static/css/statistics-pagination.css?v=1">
 <script src="/static/js/statistics-pagination.js?v=1" defer></script>
+{% if messages_view or card %}<script src="/static/js/bot-message-form.js?v=1" defer></script>{% endif %}
 <link rel="stylesheet" href="/static/css/superadmin_stats_ios.css?v=18">
-<link rel="stylesheet" href="/static/css/bot_analytics.css?v=5">
+<link rel="stylesheet" href="/static/css/bot_analytics.css?v=6">
 {% endblock %}
 {% block content %}
 <div class="ss-wrap ios-ss" data-stats-pagination>
@@ -17,11 +18,14 @@
     <h1 class="ss-title">Telegram-бот</h1>
   </header>
   <nav class="bot-stats-tabs" aria-label="Разделы аналитики Telegram-бота">
-    <a href="{{ page }}"{% if not subscriber_view %} aria-current="page"{% endif %}>Ссылки и события</a>
+    <a href="{{ page }}"{% if not subscriber_view and not messages_view %} aria-current="page"{% endif %}>Ссылки и события</a>
     <a href="{{ page }}?tab=subscribers"{% if subscriber_view %} aria-current="page"{% endif %}>Подписчики</a>
+    <a href="{{ page }}?tab=messages"{% if messages_view %} aria-current="page"{% endif %}>Сообщения</a>
   </nav>
   {% if subscriber_view %}
     {% include "partials/bot_subscribers.html" %}
+  {% elif messages_view %}
+    {% include "partials/bot_message_rules.html" %}
   {% else %}
   <h2>Ссылки</h2>
   {% if can_edit_links %}<details class="bot-link-builder">

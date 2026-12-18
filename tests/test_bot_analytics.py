@@ -17,7 +17,7 @@ def analytics_tables(db):
     versions = Path(__file__).resolve().parents[1] / "alembic/versions"
     migrations = []
     for name in ("b239f86d57ca_bot_analytics", "4db761e2cf38_bot_link_utm_term",
-                 "f1c242c92bd0_bot_subscriber_profiles"):
+                 "f1c242c92bd0_bot_subscriber_profiles", "f74c11d3b5a2_bot_messages"):
         spec = importlib.util.spec_from_file_location(name, versions / f"{name}.py")
         migration = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(migration)

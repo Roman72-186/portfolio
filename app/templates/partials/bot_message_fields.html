@@ -1,0 +1,10 @@
+<label class="form-label">Материал
+  <select name="material" class="form-select">
+    <option value="">Без материала</option>
+    {% for key, label in materials.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+  </select>
+</label>
+<label class="form-label">Текст сообщения
+  <textarea class="form-input" name="body" maxlength="4000" rows="4" aria-describedby="bot-message-length"></textarea>
+</label>
+<p id="bot-message-length">Можно отправить текст, материал или оба сразу. С материалом текст станет подписью до 1 024 символов.</p>

@@ -8,16 +8,18 @@ import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.dependencies import get_current_user, require_csrf
-from app.services import bot_subscribers
+from app.models.user import User
+from app.services import bot_messages, bot_subscribers
 from app.services.section_access import can
 from app.tmpl import templates
 
@@ -60,12 +62,15 @@ def statistics_home(request: Request, user: ReportUser):
 
 
 def record(db, kind, code=None, uid=None, value="", event_key=None, payment_ref=None, at=None):
-    db.execute(text("""
+    timestamp = at.astimezone(timezone.utc) if at else datetime.now(timezone.utc)
+    result = db.execute(text("""
         INSERT INTO bot_events (uid, code, kind, value, event_key, payment_ref, at)
         VALUES (:uid, :code, :kind, :value, :event_key, :payment_ref, :at)
         ON CONFLICT (event_key) DO NOTHING
     """), dict(uid=uid, code=code, kind=kind, value=value, event_key=event_key,
-              payment_ref=payment_ref, at=at.astimezone(timezone.utc) if at else datetime.now(timezone.utc)))
+              payment_ref=payment_ref, at=timestamp))
+    if kind == "step" and result.rowcount == 1:
+        bot_messages.enqueue_step(db, uid, value, timestamp)
     db.commit()
 
 
@@ -84,7 +89,7 @@ def open_link(code: str, db: DB):
 
 class Event(BaseModel):
     uid: int = Field(gt=0, lt=2**63)
-    kind: Literal["start", "button", "material", "step", "situation"]
+    kind: Literal["start", "button", "material", "step", "situation", "outbound", "contact"]
     value: str = Field(default="", max_length=150)
     event_key: str = Field(pattern=r"^[a-f0-9]{32}$")
     at: AwareDatetime
@@ -104,12 +109,40 @@ class ProfileEvent(BaseModel):
     profile: SubscriberProfile
 
 
-@router.post("/internal/telegram-analytics")
-def ingest(event: Annotated[Event | ProfileEvent, Field(discriminator="kind")], db: DB,
-           authorization: Annotated[str, Header()] = ""):
+def require_bot_key(authorization: Annotated[str, Header()] = "") -> str:
     key = os.getenv("FUNNEL_ANALYTICS_KEY", "")
     if not key or not secrets.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
         raise HTTPException(401)
+    return key
+
+
+BotKey = Annotated[str, Depends(require_bot_key)]
+JobId = Annotated[str, Form(pattern=r"^[a-f0-9]{32}$")]
+MessageText = Annotated[str, Form(max_length=4000)]
+MaterialKey = Annotated[str, Form(max_length=40)]
+
+
+class MessageResult(BaseModel):
+    claim: str = Field(pattern=r"^[a-f0-9]{32}$")
+    status: Literal["sent", "failed", "skipped", "uncertain", "retry"]
+    reason: Literal["consent", "unreachable", "material", "rejected", "connection"] | None = None
+    at: AwareDatetime
+    message_id: int | None = Field(default=None, gt=0, lt=2**63)
+    retry_after: int | None = Field(default=None, ge=1, le=86400)
+
+    @model_validator(mode="after")
+    def check_result(self):
+        if (self.status == "sent") != (self.message_id is not None):
+            raise ValueError("message_id is required for a sent message only")
+        if (self.status == "retry") != (self.retry_after is not None):
+            raise ValueError("retry_after is required for a retry only")
+        if not 2000 <= self.at.year < 9999:
+            raise ValueError("invalid delivery date")
+        return self
+
+
+@router.post("/internal/telegram-analytics")
+def ingest(event: Annotated[Event | ProfileEvent, Field(discriminator="kind")], db: DB, key: BotKey):
     if isinstance(event, ProfileEvent):
         bot_subscribers.save_profile(db, event.uid, event.profile.model_dump(), event.at.astimezone(timezone.utc))
         return {"ok": True}
@@ -118,6 +151,92 @@ def ingest(event: Annotated[Event | ProfileEvent, Field(discriminator="kind")], 
     record(db, event.kind, link["code"] if link else None, event.uid, event.value,
            event.event_key, ref, event.at)
     return {"ok": True}
+
+
+@router.post("/internal/telegram-messages/claim")
+def claim_message(response: Response, db: DB, key: BotKey):
+    response.headers["Cache-Control"] = "no-store"
+    return {"job": bot_messages.claim_job(db, datetime.now(timezone.utc))}
+
+
+@router.post("/internal/telegram-messages/{job_id}/result")
+def finish_message(job_id: str, result: MessageResult, db: DB, key: BotKey):
+    bot_messages.finish_job(db, job_id, result, datetime.now(timezone.utc))
+    return {"ok": True}
+
+
+def validate_message(body, material):
+    body = body.strip()
+    if material and material not in bot_messages.MATERIALS:
+        raise HTTPException(422, "Выберите материал из списка.")
+    if not (body or material) or "\x00" in body:
+        raise HTTPException(422, "Введите текст или выберите материал.")
+    if len(body.encode("utf-16-le")) // 2 > (1024 if material else 4000):
+        raise HTTPException(422, "Сократите текст до 1024 символов с материалом или до 4000 без него.")
+    return body
+
+
+def message_actor(db, user):
+    actor_id = user.get("impersonated_by_id") or user["user_id"]
+    actor = db.get(User, actor_id)
+    return {"actor_id": actor_id, "actor_name": ((actor.name if actor else "") or f"Сотрудник {actor_id}")[:200]}
+
+
+def redirect_to_subscriber_messages(request, uid):
+    filter_names = {"since", "until", "page_number", "code", "source", "campaign", "uid",
+                    "step", "username", "inactive_hours"}
+    filters = [(name, value) for name, value in request.query_params.items() if name in filter_names]
+    query = urlencode([("tab", "subscribers"), ("subscriber", uid), *filters])
+    return RedirectResponse(f"{PAGE}?{query}#subscriber-messages", status_code=303)
+
+
+@router.post(PAGE + "/messages")
+def queue_message(request: Request, db: DB, user: Admin, csrf: CSRF, job_id: JobId,
+                  uid: Annotated[int, Form(gt=0, lt=2**63)], body: MessageText = "",
+                  material: MaterialKey = "", run_at: Annotated[str, Form(max_length=16)] = ""):
+    if not bot_messages.subscriber_exists(db, uid):
+        raise HTTPException(404)
+    body = validate_message(body, material)
+    now = datetime.now(timezone.utc)
+    due = now
+    if run_at:
+        try:
+            due = datetime.strptime(run_at, "%Y-%m-%dT%H:%M").replace(tzinfo=MSK).astimezone(timezone.utc)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(422, "Укажите дату и время по Москве.") from exc
+        if due <= now:
+            raise HTTPException(422, "Укажите время в будущем.")
+    bot_messages.add_job(db, job_id=job_id, uid=uid, mode="scheduled" if run_at else "manual",
+                         body=body, material=material, now=now, due=due, **message_actor(db, user))
+    db.commit()
+    return redirect_to_subscriber_messages(request, uid)
+
+
+@router.post(PAGE + "/messages/cancel")
+def cancel_message(request: Request, db: DB, user: Admin, csrf: CSRF, job_id: JobId,
+                   uid: Annotated[int, Form(gt=0, lt=2**63)]):
+    bot_messages.cancel_job(db, uid, job_id, datetime.now(timezone.utc))
+    return redirect_to_subscriber_messages(request, uid)
+
+
+@router.post(PAGE + "/rules")
+def create_message_rule(db: DB, user: Admin, csrf: CSRF, job_id: JobId,
+                        title: Annotated[str, Form(min_length=1, max_length=120)],
+                        step: Annotated[str, Form(min_length=1, max_length=150)],
+                        delay: Annotated[int, Form(ge=0, le=10080)],
+                        body: MessageText = "", material: MaterialKey = ""):
+    if not title.strip() or "\x00" in title or step not in bot_subscribers.STEPS:
+        raise HTTPException(422, "Укажите название правила и шаг воронки.")
+    bot_messages.add_rule(db, rule_id=job_id, title=title.strip(), step=step, delay=delay,
+                          body=validate_message(body, material), material=material,
+                          now=datetime.now(timezone.utc), **message_actor(db, user))
+    return RedirectResponse(f"{PAGE}?tab=messages#message-rules", status_code=303)
+
+
+@router.post(PAGE + "/rules/disable")
+def disable_message_rule(db: DB, user: Admin, csrf: CSRF, job_id: JobId):
+    bot_messages.disable_rule(db, job_id, datetime.now(timezone.utc))
+    return RedirectResponse(f"{PAGE}?tab=messages#message-rules", status_code=303)
 
 
 @router.get("/go/telegram-payment")
@@ -184,7 +303,7 @@ def moscow_time(value):
 
 
 def subscribers_view(request, db, user, *, since, until, code, source, campaign, uid, step,
-                     username, inactive_hours, page_number, subscriber, export):
+                     username, inactive_hours, page_number, subscriber, export, message_page):
     if since == date.min or until == date.max or (since and until and since > until):
         raise HTTPException(400)
     if step == "all":
@@ -205,11 +324,13 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
         return csv_response(
             ("Telegram ID", "Имя", "Фамилия", "Username", "Первый запуск (МСК)",
              "Последняя активность (МСК)", "Ссылка", *UTM, "Текущий шаг",
-             "Дата шага (МСК)", "Статус"),
+             "Дата шага (МСК)", "Статус", "Последняя выбранная ситуация", "Рассылка", "Доступ к боту"),
             ((row["uid"], row["first_name"], row["last_name"], row["username"],
               moscow_time(row["first_at"]), moscow_time(row["last_activity"]), row["link_title"],
               *(row[name] for name in UTM), labels.get(row["step"], row["step"]),
-              moscow_time(row["step_at"]), statuses[row["status"]]) for row in rows),
+              moscow_time(row["step_at"]), statuses[row["status"]], row["situation"],
+              bot_subscribers.MAILING_STATUSES.get(row["mailing"], ""),
+              bot_subscribers.CHAT_STATUSES.get(row["chat"], "")) for row in rows),
             "telegram-subscribers",
         )
 
@@ -221,7 +342,7 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
         step_label = labels.get(row["step"], row["step"])
         group = distribution.setdefault(step_label, dict.fromkeys(statuses, 0))
         group[row["status"]] += row["count"]
-    card, visits = None, []
+    card, visits, messages = None, [], []
     if subscriber is not None:
         card_filter = bot_subscribers.subscriber_filter(
             start=None, end=None, code="", source="", campaign="", step=None, username="", uid=subscriber,
@@ -231,6 +352,7 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
         if card is None:
             raise HTTPException(404)
         visits = bot_subscribers.subscriber_history(db, subscriber)
+        messages = bot_messages.history(db, subscriber, (message_page - 1) * 50)
     filter_values = dict(since=since, until=until, code=code, source=source, campaign=campaign,
                          uid=uid, step=step, username=username, inactive_hours=inactive_hours)
     query = urlencode({k: v for k, v in filter_values.items() if v is not None and (v != "" or k == "step")})
@@ -240,6 +362,12 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
         "filters": filter_values, "query": "tab=subscribers&" + query, "subscribers": rows,
         "distribution": distribution, "total": total, "page_number": page_number, "page_count": page_count,
         "step_labels": labels, "statuses": statuses, "card": card, "visits": visits, "format_time": moscow_time,
+        "message_rows": messages[:50], "message_page": message_page, "more_messages": len(messages) > 50,
+        "mailing_statuses": bot_subscribers.MAILING_STATUSES, "chat_statuses": bot_subscribers.CHAT_STATUSES,
+        "can_message": can_edit_links(user), "request_key": uuid4().hex,
+        "materials": bot_messages.MATERIALS, "message_modes": bot_messages.MODES,
+        "message_statuses": bot_messages.JOB_STATUSES, "message_reasons": bot_messages.REASONS,
+        "message_types": bot_messages.MESSAGE_TYPES,
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -248,22 +376,30 @@ def report(request: Request, db: DB, user: ReportUser, since: ReportDate = None,
            until: ReportDate = None, code: str = "", source: str = "", campaign: str = "",
            uid: ReportUserId = None,
            export: Literal["summary", "events", "subscribers"] | None = None,
-           tab: Literal["report", "subscribers"] = "report",
+           tab: Literal["report", "subscribers", "messages"] = "report",
            subscriber: ReportUserId = None, page_number: Annotated[int, Query(ge=1)] = 1,
            step: Annotated[str | None, Query(max_length=150)] = None,
            username: Annotated[str, Query(max_length=65)] = "",
-           inactive_hours: Annotated[int, Query(ge=1, le=720)] = 24):
+           inactive_hours: Annotated[int, Query(ge=1, le=720)] = 24,
+           message_page: Annotated[int, Query(ge=1, le=1000000)] = 1):
     if tab == "subscribers" or export == "subscribers":
         return subscribers_view(request, db, user, since=since, until=until, code=code, source=source,
                                 campaign=campaign, uid=uid, step=step, username=username,
                                 inactive_hours=inactive_hours, page_number=page_number,
-                                subscriber=subscriber, export=export)
+                                subscriber=subscriber, export=export, message_page=message_page)
     today = datetime.now(MSK).date()
     since, until = since or today - timedelta(days=29), until or today
     if since == date.min or until < since or until == date.max:
         raise HTTPException(400)
     start, end = (datetime.combine(day, time.min, MSK).astimezone(timezone.utc)
                   for day in (since, until + timedelta(days=1)))
+    if tab == "messages":
+        return templates.TemplateResponse(request, "bot_analytics.html", {
+            "user": user, "page": PAGE, "messages_view": True, "can_message": can_edit_links(user),
+            "since": since, "until": until, "metrics": bot_messages.metrics(db, start, end),
+            "rules": bot_messages.rules(db), "step_labels": bot_subscribers.STEPS, "format_time": moscow_time,
+            "materials": bot_messages.MATERIALS, "request_key": uuid4().hex,
+        }, headers={"Cache-Control": "no-store"})
     links = db.execute(text("SELECT * FROM bot_links ORDER BY archived, title")).mappings().all()
     selected = {link["code"]: link for link in links if
                 (not code or link["code"] == code) and (not source or link["utm_source"] == source)
@@ -276,7 +412,8 @@ def report(request: Request, db: DB, user: ReportUser, since: ReportDate = None,
             SELECT s.id FROM bot_events s WHERE s.uid=e.uid AND s.kind='start'
             ORDER BY s.at, s.id LIMIT 1
         )
-        WHERE e.at >= :start AND e.at < :end ORDER BY e.at DESC, e.id DESC
+        WHERE e.at >= :start AND e.at < :end AND e.kind NOT IN ('outbound', 'contact')
+        ORDER BY e.at DESC, e.id DESC
     """), dict(start=start, end=end)).mappings()
     counters = {key: {} for key in selected}
     history = []

@@ -1,0 +1,63 @@
+<section aria-labelledby="subscriber-messages">
+  <h3 id="subscriber-messages">История сообщений (МСК)</h3>
+  {% if can_message %}
+  <details class="bot-link-builder">
+    <summary class="btn-outline">Написать вручную</summary>
+    <form class="bot-message-form" data-bot-message-form method="post" action="{{ page }}/messages?{{ query }}&amp;page_number={{ page_number }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+      <input type="hidden" name="job_id" value="{{ request_key }}">
+      <input type="hidden" name="uid" value="{{ card.uid }}">
+      <p>Получатель в Telegram – {{ person_name(card) }} ({{ card.uid }}). Бот отправляет сообщения при действующем согласии на рассылку.</p>
+      {% include "partials/bot_message_fields.html" %}
+      <label class="form-label">Дата и время по Москве
+        <input class="form-input" type="datetime-local" name="run_at" aria-describedby="bot-message-time">
+      </label>
+      <p id="bot-message-time">Оставьте поле пустым для отправки сейчас.</p>
+      <button class="btn-blue" type="submit" data-bot-send-button>Отправить</button>
+    </form>
+  </details>
+  {% endif %}
+  <div class="bot-stats-table" role="region" aria-labelledby="subscriber-messages" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Отправка</th><th scope="col">Сообщение</th><th scope="col">Автор</th><th scope="col">Дата и время</th><th scope="col">Статус</th>{% if can_message %}<th scope="col">Действие</th>{% endif %}</tr></thead>
+      <tbody>
+      {% for row in message_rows %}
+        <tr>
+          <td>{{ message_modes[row.mode] }}</td>
+          <td class="bot-message-content">
+          {% if row.mode == 'flow' %}
+            {% set item = row.body.split('|', 1) %}
+            {{ message_types.get(item[-1], 'Сообщение') }} · {{ step_labels.get(item[0], item[0]) }}
+          {% else %}
+            {% if row.material %}<strong>{{ materials.get(row.material, row.material) }}</strong>{% endif %}
+            {% if row.body %}<span>{{ row.body }}</span>{% endif %}
+          {% endif %}
+          </td>
+          <td>{{ row.actor_name or 'Бот' }}</td>
+          <td>{{ format_time(row.sent_at or row.finished_at or row.due_at) }}</td>
+          <td>{{ message_statuses[row.status] }}{% if row.reason %}<br>{{ message_reasons.get(row.reason, '') }}{% endif %}</td>
+          {% if can_message %}<td>
+            {% if row.status == 'pending' %}
+            <form method="post" action="{{ page }}/messages/cancel?{{ query }}&amp;page_number={{ page_number }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+              <input type="hidden" name="job_id" value="{{ row.id }}">
+              <input type="hidden" name="uid" value="{{ card.uid }}">
+              <button type="submit" class="btn-outline">Отменить</button>
+            </form>
+            {% endif %}
+          </td>{% endif %}
+        </tr>
+      {% else %}
+        <tr><td colspan="{{ 6 if can_message else 5 }}">Записей об отправке пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if message_page > 1 or more_messages %}
+  <nav aria-label="Страницы истории сообщений">
+    {% set card_query = query ~ '&page_number=' ~ page_number ~ '&subscriber=' ~ card.uid %}
+    {% if message_page > 1 %}<a href="{{ page }}?{{ card_query }}&amp;message_page={{ message_page - 1 }}#subscriber-messages">← Назад</a>{% endif %}
+    {% if more_messages %}<a href="{{ page }}?{{ card_query }}&amp;message_page={{ message_page + 1 }}#subscriber-messages">Старые сообщения →</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>

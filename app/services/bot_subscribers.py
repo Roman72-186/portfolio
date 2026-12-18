@@ -21,6 +21,9 @@ STEPS = {
     "community": "Чат-комьюнити",
     "offer": "Хочу к вам",
 }
+STEP_ALIASES = {"welcome": "welcome-photo", "trial": "sketch_trial", "trial-photo": "sketch_trial"}
+MAILING_STATUSES = {"subscribed": "Подписан", "unsubscribed": "Отписан"}
+CHAT_STATUSES = {"blocked": "Бот заблокирован", "unblocked": "Бот разблокирован"}
 
 SUBSCRIBERS = """
 WITH activity AS (
@@ -46,6 +49,12 @@ steps AS (
 subscribers AS (
     SELECT u.uid, p.username, p.first_name, p.last_name, s.at AS first_at, s.code,
            l.title AS link_title, l.utm_source, l.utm_medium, l.utm_campaign, l.utm_content, l.utm_term,
+           (SELECT e.value FROM bot_events e WHERE e.uid=u.uid AND e.kind='situation'
+            ORDER BY e.at DESC, e.id DESC LIMIT 1) AS situation,
+           (SELECT e.value FROM bot_events e WHERE e.uid=u.uid AND e.kind='contact'
+            AND e.value IN ('subscribed', 'unsubscribed') ORDER BY e.at DESC, e.id DESC LIMIT 1) AS mailing,
+           (SELECT e.value FROM bot_events e WHERE e.uid=u.uid AND e.kind='contact'
+            AND e.value IN ('blocked', 'unblocked') ORDER BY e.at DESC, e.id DESC LIMIT 1) AS chat,
            CASE WHEN t.value IN ('trial', 'trial-photo') THEN 'sketch_trial'
                 WHEN t.value = 'welcome' THEN 'welcome-photo' ELSE COALESCE(t.value, '') END AS step,
            t.at AS step_at, t.offer_at, s.latest_start,
@@ -133,7 +142,7 @@ def subscriber_history(db, uid):
     for event in events:
         if event["kind"] in ("step", "start"):
             step = event["value"] if event["kind"] == "step" else ""
-            step = {"welcome": "welcome-photo", "trial": "sketch_trial", "trial-photo": "sketch_trial"}.get(step, step)
+            step = STEP_ALIASES.get(step, step)
             visits.append(dict(step=step,
                                entered_at=event["at"],
                                last_action_at=event["at"] if event["kind"] == "start" else None))

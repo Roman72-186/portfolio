@@ -1,0 +1,72 @@
+<section aria-labelledby="message-report">
+  <h2 id="message-report">Отправки за период</h2>
+  <form method="get" action="{{ page }}" class="ss-filters">
+    <input type="hidden" name="tab" value="messages">
+    <label>С <input type="date" name="since" value="{{ since }}"></label>
+    <label>По <input type="date" name="until" value="{{ until }}"></label>
+    <button class="btn-blue" type="submit">Показать</button>
+  </form>
+  <dl class="bot-subscriber-details">
+    <dt>Отправлено вручную</dt><dd>{{ metrics.manual }}</dd>
+    <dt>Отправлено по времени или шагу</dt><dd>{{ metrics.automatic }}</dd>
+    <dt>Отправлено по сценарию бота</dt><dd>{{ metrics.flow }}</dd>
+    <dt>Открыли новый шаг в течение 24 часов после отправки по времени или шагу</dt><dd>{{ metrics.progressed }}</dd>
+  </dl>
+</section>
+<section aria-labelledby="message-rules">
+  <h2 id="message-rules">Правила по шагам</h2>
+  <p>Правило действует для новых переходов на выбранный шаг. Каждый подписчик может получить по нему одно сообщение.</p>
+  {% if can_message %}
+  <details class="bot-link-builder">
+    <summary class="btn-outline">Создать правило</summary>
+    <form method="post" action="{{ page }}/rules" class="bot-message-form" data-bot-message-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+      <input type="hidden" name="job_id" value="{{ request_key }}">
+      <label class="form-label">Название <input class="form-input" name="title" maxlength="120" required></label>
+      <label class="form-label">Шаг воронки
+        <select class="form-select" name="step" required>
+          <option value="">Выберите шаг</option>
+          {% for step, label in step_labels.items() if step %}<option value="{{ step }}">{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="form-label">Задержка после перехода, минут
+        <input class="form-input" type="number" name="delay" min="0" max="10080" value="0" required>
+      </label>
+      {% include "partials/bot_message_fields.html" %}
+      <button class="btn-blue" type="submit">Включить правило</button>
+    </form>
+  </details>
+  {% endif %}
+  <div class="bot-stats-table" role="region" aria-labelledby="message-rules" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Правило</th><th scope="col">Шаг</th><th scope="col">Задержка</th><th scope="col">Автор</th><th scope="col">Отправлено</th><th scope="col">Статус</th>{% if can_message %}<th scope="col">Действие</th>{% endif %}</tr></thead>
+      <tbody>
+      {% for rule in rules %}
+        <tr>
+          <td class="bot-message-content">
+            <details>
+              <summary>{{ rule.title }}</summary>
+              {% if rule.material %}<strong>{{ materials.get(rule.material, rule.material) }}</strong>{% endif %}
+              {% if rule.body %}<span>{{ rule.body }}</span>{% endif %}
+            </details>
+          </td>
+          <td>{{ step_labels.get(rule.step, rule.step) }}</td><td>{{ rule.delay_minutes }} мин</td>
+          <td>{{ rule.actor_name }}</td><td>{{ rule.sent }}</td>
+          <td>{{ 'Выключено' if rule.disabled_at else 'Включено' }}</td>
+          {% if can_message %}<td>
+            {% if not rule.disabled_at %}
+            <form method="post" action="{{ page }}/rules/disable">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+              <input type="hidden" name="job_id" value="{{ rule.id }}">
+              <button class="btn-outline" type="submit">Выключить</button>
+            </form>
+            {% endif %}
+          </td>{% endif %}
+        </tr>
+      {% else %}
+        <tr><td colspan="{{ 7 if can_message else 6 }}">Правил пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>

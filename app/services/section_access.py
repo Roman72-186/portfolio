@@ -361,7 +361,7 @@ ACTIONS: tuple[Action, ...] = (
     # Расширяет только выборку учебной статистики, без подъёма ранга роли.
     # Отдельного адреса действия нет: его проверяет страница куратора.
     Action("statistics:all_students", "Статистика всех учеников курса", "statistics", False),
-    Action("statistics:bot_links", "Создавать и архивировать ссылки Telegram-бота",
+    Action("statistics:bot_links", "Управлять ссылками и сообщениями Telegram-бота",
            "statistics", False, min_rank=3, default_edit_roles=(ROLE_HEAD,)),
     Action("people:students", "Куратор, тариф, когорта и теги ученика", "people", True),
     Action("people:block", "Заблокировать и удалить", "people", True),
@@ -396,6 +396,7 @@ _ACTION_RULES: tuple[tuple[str, re.Pattern, frozenset[str]], ...] = tuple(
     for key, pattern, methods in (
         ("statistics:bot_links", _exact("/cabinet/superadmin/stats/telegram"), _POST),
         ("statistics:bot_links", r"^/cabinet/superadmin/stats/telegram/[A-Za-z0-9_-]+/archive$", _POST),
+        ("statistics:bot_links", r"^/cabinet/superadmin/stats/telegram/(?:messages(?:/cancel)?|rules(?:/disable)?)$", _POST),
         # `labels`, `access-until` и `payment` — блок «Управление» в карточке «Учеников»
         # (05.10.2026): та же правка ученика, что в форме «Людей».
         ("people:students", _USER + "/(tags|curator|tariff|cohort-tag|labels|access-until|payment)$", _POST),
