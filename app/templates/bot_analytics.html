@@ -80,7 +80,7 @@
     <thead><tr><th>Ссылка</th><th>Показатель</th><th>Количество</th></tr></thead>
     <tbody>{% for code, title, metric, count in summary %}
       {% set kind, _, detail = metric.partition('/') %}
-      <tr><td>{{ title }}</td><td>{{ labels[kind] }}{% if detail %} · {{ detail }}{% endif %}</td><td>{{ count }}</td></tr>
+      <tr><td>{{ title }}</td><td>{{ labels[kind] }}{% if detail %} · {{ event_label(kind, detail) }}{% endif %}</td><td>{{ count }}</td></tr>
     {% endfor %}</tbody>
   </table></div>
   <h2>Последние события</h2>
@@ -89,14 +89,14 @@
       <dt>Первый запуск</dt><dd>{{ profile.start.at if profile.start else '—' }}</dd>
       <dt>Источник</dt><dd>{{ profile.start.code if profile.start and profile.start.code else 'Источник неизвестен' }}</dd>
       <dt>Ситуация</dt><dd>{{ profile.situation.value if profile.situation else '—' }}</dd>
-      <dt>Последний выполненный шаг</dt><dd>{{ profile.step.value if profile.step else '—' }}</dd>
+      <dt>Последний выполненный шаг</dt><dd>{{ event_label("step", profile.step.value) if profile.step else '—' }}</dd>
     </dl>
   {% endif %}
   <div class="bot-stats-table">
     <table>
       <thead><tr><th>Telegram ID</th><th>Дата</th><th>Событие</th><th>Действие</th><th>Ссылка события</th><th>Первый запуск</th><th>Первая ссылка</th></tr></thead>
       <tbody>{% for event in history %}
-        <tr><td>{{ event.uid or '' }}</td><td>{{ event.at }}</td><td>{{ labels[event.kind] }}</td><td>{{ event.value }}</td><td>{{ event.code or '' }}</td><td>{{ event.first_at or '' }}</td><td>{{ event.first_code or '' }}</td></tr>
+        <tr><td>{{ event.uid or '' }}</td><td>{{ event.at }}</td><td>{{ labels[event.kind] }}</td><td>{{ event_label(event.kind, event.value) }}</td><td>{{ event.code or '' }}</td><td>{{ event.first_at or '' }}</td><td>{{ event.first_code or '' }}</td></tr>
       {% endfor %}</tbody>
     </table>
   </div>

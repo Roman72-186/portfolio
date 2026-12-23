@@ -39,8 +39,8 @@ MESSAGE_TYPES = {
 }
 FUNNEL_ORDER = (
     ("greeting",), ("welcome-photo",), ("preparation-options",), ("checklist",),
-    ("invite",), ("lesson",), ("audio",), ("sketch_lesson",), ("sketch_trial",),
-    ("lab", "cabinet", "community"), ("offer",),
+    ("invite",), ("lesson",), ("audio",), ("sketch_lesson", "webinar"), ("graphics",), ("sketch_trial", "program"),
+    ("lab", "cabinet", "community"), ("offer",), ("reviews",),
 )
 
 

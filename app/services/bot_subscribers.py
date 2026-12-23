@@ -16,12 +16,31 @@ STEPS = {
     "audio": "Голосовое «Что дальше?»",
     "sketch_lesson": "Урок про эскизы",
     "sketch_trial": "Тест-драйв подготовки",
+    "webinar": "Вебинар о графике",
+    "graphics": "Самооценка графики",
+    "program": "Программа пробной недели",
     "lab": "3Dlab",
     "cabinet": "Личный кабинет",
     "community": "Чат-комьюнити",
     "offer": "Хочу к вам",
+    "reviews": "Отзывы учеников",
 }
-STEP_ALIASES = {"welcome": "welcome-photo", "trial": "sketch_trial", "trial-photo": "sketch_trial"}
+STEP_ALIASES = {"jan_offer": "offer", "welcome": "welcome-photo", "trial": "sketch_trial", "trial-photo": "sketch_trial"}
+BUTTONS = {
+    "webinar": "Получить видео", "program": "Посмотреть программу", "reviews": "Посмотреть отзывы",
+    "graphics:0": "Скорее соответствует", "graphics:1": "Есть над чем работать",
+    "graphics:2": "Сложно оценить",
+}
+
+
+def event_label(kind, value):
+    if kind == "button" and value in BUTTONS:
+        return BUTTONS[value]
+    if value and kind in ("step", "material", "button"):
+        return STEPS.get(STEP_ALIASES.get(value, value), value)
+    return value
+
+
 MAILING_STATUSES = {"subscribed": "Подписан", "unsubscribed": "Отписан"}
 CHAT_STATUSES = {"blocked": "Бот заблокирован", "unblocked": "Бот разблокирован"}
 
@@ -42,7 +61,7 @@ starts AS (
 ),
 steps AS (
     SELECT uid, at, value,
-           MAX(CASE WHEN value = 'offer' THEN at END) OVER (PARTITION BY uid) AS offer_at,
+           MAX(CASE WHEN value IN ('offer', 'jan_offer') THEN at END) OVER (PARTITION BY uid) AS offer_at,
            ROW_NUMBER() OVER (PARTITION BY uid ORDER BY at DESC, id DESC) AS position
     FROM bot_events WHERE uid IS NOT NULL AND kind = 'step'
 ),
@@ -56,6 +75,7 @@ subscribers AS (
            (SELECT e.value FROM bot_events e WHERE e.uid=u.uid AND e.kind='contact'
             AND e.value IN ('blocked', 'unblocked') ORDER BY e.at DESC, e.id DESC LIMIT 1) AS chat,
            CASE WHEN t.value IN ('trial', 'trial-photo') THEN 'sketch_trial'
+                WHEN t.value = 'jan_offer' THEN 'offer'
                 WHEN t.value = 'welcome' THEN 'welcome-photo' ELSE COALESCE(t.value, '') END AS step,
            t.at AS step_at, t.offer_at, s.latest_start,
            CASE WHEN a.event_activity IS NULL OR p.observed_at > a.event_activity THEN p.observed_at

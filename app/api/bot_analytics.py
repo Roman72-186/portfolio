@@ -241,6 +241,9 @@ def disable_message_rule(db: DB, user: Admin, csrf: CSRF, job_id: JobId):
 
 @router.get("/go/telegram-payment")
 def open_payment(request: Request, db: DB):
+    slug = request.query_params.get("intake", "")
+    if slug and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", slug):
+        raise HTTPException(404)
     token = request.query_params.get("ref", "")
     uid = db.execute(text("SELECT uid FROM bot_events WHERE payment_ref=:ref LIMIT 1"),
                      {"ref": token}).scalar()
@@ -250,8 +253,13 @@ def open_payment(request: Request, db: DB):
         SELECT l.* FROM bot_events e LEFT JOIN bot_links l ON l.code=e.code
         WHERE e.uid=:uid AND e.kind='start' ORDER BY e.at, e.id LIMIT 1
     """), {"uid": uid}).mappings().first()
-    query = urlencode({name: utm[name] for name in UTM if utm and utm[name]})
-    return RedirectResponse("/testpodgotovki" + ("?" + query if query else ""),
+    params = {name: utm[name] for name in UTM if utm and utm[name]}
+    if slug and utm and utm["code"]:
+        from app.services.trial_orders import campaign_source
+        params["source"] = campaign_source(slug, utm["code"])
+    query = urlencode(params)
+    target = f"/join/{slug}" if slug else "/testpodgotovki"
+    return RedirectResponse(target + ("?" + query if query else ""),
                             headers={"Cache-Control": "no-store"})
 
 
@@ -306,6 +314,7 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
                      username, inactive_hours, page_number, subscriber, export, message_page):
     if since == date.min or until == date.max or (since and until and since > until):
         raise HTTPException(400)
+    step = bot_subscribers.STEP_ALIASES.get(step, step)
     if step == "all":
         step = None
     if step is not None and step not in bot_subscribers.STEPS:
@@ -358,7 +367,7 @@ def subscribers_view(request, db, user, *, since, until, code, source, campaign,
     query = urlencode({k: v for k, v in filter_values.items() if v is not None and (v != "" or k == "step")})
     links = db.execute(text("SELECT * FROM bot_links ORDER BY archived, title")).mappings().all()
     return templates.TemplateResponse(request, "bot_analytics.html", {
-        "page": PAGE, "user": user, "subscriber_view": True, "links": links,
+        "page": PAGE, "user": user, "subscriber_view": True, "event_label": bot_subscribers.event_label, "links": links,
         "filters": filter_values, "query": "tab=subscribers&" + query, "subscribers": rows,
         "distribution": distribution, "total": total, "page_number": page_number, "page_count": page_count,
         "step_labels": labels, "statuses": statuses, "card": card, "visits": visits, "format_time": moscow_time,
@@ -430,7 +439,10 @@ def report(request: Request, db: DB, user: ReportUser, since: ReportDate = None,
                 if (uid is None or person == uid) and (export == "events" or len(history) < 200):
                     history.append(event)
             continue
-        metric = f"{kind}/{event['value']}" if kind in ("step", "situation", "material", "button") else kind
+        value = event["value"]
+        if kind in ("step", "material") and value == "jan_offer":
+            value = "offer"
+        metric = f"{kind}/{value}" if kind in ("step", "situation", "material", "button") else kind
         group = counters[key]
         if kind == "click":
             group[metric] = group.get(metric, 0) + 1
@@ -458,6 +470,6 @@ def report(request: Request, db: DB, user: ReportUser, since: ReportDate = None,
                 profile[row["kind"]] = row
     return templates.TemplateResponse(request, "bot_analytics.html", {
         "user": user, "can_edit_links": can_edit_links(user), "page": PAGE,
-        "links": links, "summary": summary, "history": history,
+        "event_label": bot_subscribers.event_label, "links": links, "summary": summary, "history": history,
         "filters": filters, "query": urlencode(filters), "profile": profile, "selected": selected,
     }, headers={"Cache-Control": "no-store"})

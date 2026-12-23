@@ -27,7 +27,7 @@
           <td class="bot-message-content">
           {% if row.mode == 'flow' %}
             {% set item = row.body.split('|', 1) %}
-            {{ message_types.get(item[-1], 'Сообщение') }} · {{ step_labels.get(item[0], item[0]) }}
+            {{ message_types.get(item[-1], 'Сообщение') }} · {{ event_label('step', item[0]) }}
           {% else %}
             {% if row.material %}<strong>{{ materials.get(row.material, row.material) }}</strong>{% endif %}
             {% if row.body %}<span>{{ row.body }}</span>{% endif %}

@@ -74,6 +74,15 @@ def test_link_report_and_event_retry(db, admin_client, monkeypatch, user_factory
     assert payment.headers["location"] == (
         "/testpodgotovki?utm_source=tiktok&utm_medium=social&utm_campaign=trial&utm_term=drawing"
     )
+    from urllib.parse import urlsplit, parse_qs
+    from app.services.trial_orders import campaign_from
+    dest = client.get("/go/telegram-payment", params={"ref": ref, "intake": "jan-4"},
+                      follow_redirects=False).headers["location"]
+    assert dest.startswith("/join/jan-4?utm_source=tiktok&")
+    source = parse_qs(urlsplit(dest).query)["source"][0]
+    assert campaign_from(source, "jan-4") == first
+    assert campaign_from(source, "jan-5") is None
+    assert client.get("/go/telegram-payment", params={"intake": "../other"}).status_code == 404
     assert client.get(page, params={"since": "0001-01-01"}).status_code == 400
     now = datetime.now(timezone.utc)
     late_arrivals = [
@@ -197,3 +206,33 @@ def test_subscribers_filter_export_and_timeline(db, admin_client, monkeypatch, u
     client.cookies.set("session_id", session_factory(student).id)
     for params in (filters, {**filters, "subscriber": 1234}, {**filters, "export": "subscribers"}):
         assert client.get(page, params=params).status_code == 403
+
+
+def test_january_steps_and_previous_offer(db, admin_client, analytics_tables):
+    client, _ = admin_client
+    page = "/cabinet/superadmin/stats/telegram"
+    now = datetime.now(timezone.utc)
+    def add(uid, value, minutes, kind="step"):
+        db.execute(text("INSERT INTO bot_events (uid, kind, value, at) VALUES (:u,:k,:v,:t)"),
+                   dict(u=uid, k=kind, v=value, t=now-timedelta(minutes=minutes)))
+    add(51, "offer", 10)
+    add(52, "offer", 9)
+    add(52, "", 8, "start")
+    add(52, "webinar", 7)
+    add(52, "graphics:1", 6, "button")
+    add(52, "graphics", 5)
+    add(52, "program", 4)
+    add(52, "jan_offer", 3)
+    add(52, "jan_offer|album", 2, "outbound")
+    add(52, "reviews", 1)
+    db.commit()
+    params = dict(tab="subscribers", subscriber=52, step="reviews")
+    card = client.get(page, params=params)
+    for label in ("Вебинар о графике", "Самооценка графики", "Программа пробной недели",
+                  "Хочу к вам", "Отзывы учеников"):
+        assert f"<td>{label}</td>" in card.text
+    assert "jan_offer" not in card.text
+    assert "Открыл «Хочу к вам»" in client.get(page, params={**params, "export":"subscribers"}).text
+    assert "Есть над чем работать" in client.get(page).text
+    assert "step/offer,2" in client.get(page, params={"export":"summary"}).text
+    assert "jan_offer" in client.get(page, params={"export":"events"}).text
